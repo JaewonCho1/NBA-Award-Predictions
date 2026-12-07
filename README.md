@@ -4,7 +4,7 @@
 **Course:** MAE 551/451 - Applied Machine Learning for Mechanical and Aerospace Engineers  
 **Final project, Fall 2026**
 
-**GitHub repository:** [INSERT FINAL GITHUB REPOSITORY URL BEFORE SUBMISSION]
+**GitHub repository:** (https://github.com/JaewonCho1/NBA-Award-Predictions)
 
 This repository contains a reproducible course project comparing a logistic-regression baseline with feedforward neural networks for ranking finalists for three NBA awards: Most Valuable Player (MVP), Defensive Player of the Year (DPOY), and Rookie of the Year (ROTY).
 
