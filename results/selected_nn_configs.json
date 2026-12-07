@@ -1,0 +1,41 @@
+{
+  "MVP": {
+    "award": "MVP",
+    "capacity": "small",
+    "hidden": "16",
+    "dropout": 0.3,
+    "weight_decay": 0.001,
+    "val_mrr": 0.6527777777777777,
+    "val_top1": 0.5,
+    "val_pr_auc": 0.7142857142857143,
+    "val_roc_auc": 0.8125,
+    "val_log_loss": 0.3703388039249937,
+    "median_best_epoch": 17
+  },
+  "DPOY": {
+    "award": "DPOY",
+    "capacity": "small",
+    "hidden": "16",
+    "dropout": 0.3,
+    "weight_decay": 0.001,
+    "val_mrr": 0.4222222222222222,
+    "val_top1": 0.16666666666666666,
+    "val_pr_auc": 0.26944444444444443,
+    "val_roc_auc": 0.3958333333333333,
+    "val_log_loss": 0.5265671421624604,
+    "median_best_epoch": 1
+  },
+  "ROTY": {
+    "award": "ROTY",
+    "capacity": "small",
+    "hidden": "16",
+    "dropout": 0.3,
+    "weight_decay": 0.0,
+    "val_mrr": 0.7222222222222222,
+    "val_top1": 0.5,
+    "val_pr_auc": 0.6777777777777777,
+    "val_roc_auc": 0.8125,
+    "val_log_loss": 0.3736124199001843,
+    "median_best_epoch": 10
+  }
+}
