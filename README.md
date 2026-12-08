@@ -1,72 +1,156 @@
-# Machine Learning and NBA Award Predictions
+# NBA Award Predictions - MAE 551/451 Final Project
 
 **Authors:** Jaewon Choi and Kiedis Connell  
 **Course:** MAE 551/451 - Applied Machine Learning for Mechanical and Aerospace Engineers  
-**Final project, Fall 2026**
+**Arizona State University, Fall 2026**
 
-**GitHub repository:** (https://github.com/JaewonCho1/NBA-Award-Predictions)
+GitHub repository: https://github.com/JaewonCho1/NBA-Award-Predictions
 
-This repository contains a reproducible course project comparing a logistic-regression baseline with feedforward neural networks for ranking finalists for three NBA awards: Most Valuable Player (MVP), Defensive Player of the Year (DPOY), and Rookie of the Year (ROTY).
+## Project overview
 
-## Main question
+This project studies whether regular-season statistics can rank the eventual NBA Most Valuable Player (MVP), Defensive Player of the Year (DPOY), and Rookie of the Year (ROTY) from a realistic pre-vote player pool. The final dataset covers 20 seasons from 2000-01 through 2019-20 and contains 14,214 award-candidate rows.
 
-Can regular-season player statistics rank the eventual award winner above the other leading vote-getters in a future season?
+The main comparison is between:
 
-The final implementation uses the top five vote-getters for each award in each season from 2010-11 through 2019-20. The chronological split is:
+- a validation-selected single-statistic basketball baseline,
+- class-weighted logistic regression, and
+- a feedforward neural network implemented in PyTorch.
 
-- Training: 2010-11 through 2015-16
-- Validation: 2016-17 and 2017-18
-- Test: 2018-19 and 2019-20
+The experiment is intentionally chronological. Model choices are made with rolling validation on seasons ending in 2013-2017. The final 2017-18, 2018-19, and 2019-20 seasons remain untouched until the final evaluation.
 
-This split is deliberately chronological. No future season is used to train a model that is evaluated on an earlier season.
+## Main results
 
-## Models
+Across the nine final award-season tests:
 
-1. **Logistic regression baseline** - scikit-learn logistic regression with balanced class weights. Candidate probability is used as a ranking score.
-2. **Feedforward neural network** - PyTorch multilayer perceptron. The network gives each candidate a scalar score, which is converted to a season-level softmax distribution across the five finalists. Cross-entropy is minimized on the actual winner.
+| Model | Top-1 | Top-3 | Top-5 | MRR |
+|---|---:|---:|---:|---:|
+| Logistic regression | 0.667 | 0.778 | 0.778 | 0.743 |
+| Neural-network ensemble | 0.556 | 0.889 | 1.000 | 0.726 |
+| Selected simple heuristic | 0.444 | 0.778 | 0.778 | 0.637 |
+| Random expectation | 0.008 | 0.024 | 0.039 | 0.040 |
 
-The neural-network experiment tests three model capacities, dropout, and L2 weight decay. Hyperparameters are selected using validation seasons only.
+The learned models give very similar aggregate MRR. A paired season bootstrap does not show a statistically clear overall winner between logistic regression and the neural network. The neural network does have the strongest Top-5 coverage: all nine held-out winners are placed within the top five despite candidate pools of hundreds of players for MVP/DPOY and dozens of rookies for ROTY.
 
-## Input features
+ROTY is the most consistent task: both learned models rank Ben Simmons, Luka Doncic, and Ja Morant first in the three final seasons. DPOY remains the most difficult and seed-sensitive task, which is consistent with the limits of season-level defensive statistics.
 
-`age, G, MP, PTS, TRB, AST, STL, BLK, FG_pct, TP_pct, FT_pct, WS, WS48`
+## Dataset
 
-Award vote totals, vote share, final voting rank, player name, and team identifier are **not** used as model inputs. Vote information is retained only to define the winner and to analyze model rankings.
+The model-ready dataset is:
 
-## Reproduce the project
+`data/nba_award_full_league_2001_2020.csv`
 
-From the repository root:
+It contains:
 
-```bash
-python src/build_dataset.py
-python src/train_models.py
+- MVP: 6,591 rows, 20 seasons, 20 winners
+- DPOY: 6,591 rows, 20 seasons, 20 winners
+- ROTY: 1,032 rows, 20 seasons, 20 winners
+
+Candidate pools are defined before award outcomes are used:
+
+- MVP/DPOY: players with at least half of that season's maximum games played, with a floor of 20 games.
+- ROTY: first-year players with at least 20 games.
+
+Award outcomes are used only to create the winner label. Player names, team abbreviations, and voting information are not model inputs.
+
+See `data/DATA_DICTIONARY.md` and `SOURCES.md` for details.
+
+## Features
+
+The learned models use 24 numerical inputs:
+
+`age, G, GS, MP, PTS, TRB, AST, STL, BLK, FG_pct, TP_pct, FT_pct, PER, TS_pct, OWS, DWS, WS, WS48, OBPM, DBPM, BPM, VORP, USG_pct, team_win_pct`
+
+Missing values are median-imputed from the applicable training history only. Standardization is also fitted on training data only inside each chronological fold.
+
+## Repository structure
+
+```text
+NBA-Award-Predictions/
+  data/
+    nba_award_full_league_2001_2020.csv
+    DATA_DICTIONARY.md
+  src/
+    acquire_data.py
+    train_models.py
+    check_seed_stability.py
+    make_figures.py
+    generate_report.py
+  results/
+    v3_*.csv / .json / .txt
+  figures/
+    v3_*.png
+  report/
+    MAE551_NBA_Award_Predictions_Full_League_Final_Report.docx
+    MAE551_NBA_Award_Predictions_Full_League_Final_Report.pdf
+  SOURCES.md
+  ORAL_DEFENSE_GUIDE.md
+  STRICT_GRADE_FINAL.md
+  CHANGELOG_FINAL.md
+  SUBMISSION_CHECKLIST.md
+  requirements.txt
+  README.md
 ```
 
-The first script writes the processed candidate dataset. The second script performs preprocessing, validation, hyperparameter selection, final held-out evaluation, feature analysis, and figure generation.
+## Reproducing the project
 
-## Output files
+Python 3.10+ is recommended. From the project root:
 
-- `data/nba_award_candidates_2011_2020.csv` - processed modeling dataset
-- `results/test_metrics.csv` - held-out metrics
-- `results/test_rankings.csv` - model rankings for every test season
-- `results/logistic_coefficients.csv` - standardized logistic-regression coefficients
-- `results/nn_validation_grid.csv` - neural-network capacity/dropout/weight-decay experiment
-- `figures/` - figures used in the report
-- `report/MAE551_NBA_Award_Predictions_Final_Report.docx`
-- `report/MAE551_NBA_Award_Predictions_Final_Report.pdf`
+```bash
+py -m pip install -r requirements.txt
+```
 
-## Data provenance
+The model-ready CSV is included, so data acquisition is optional. To rebuild it from the external public source:
 
-The candidate/voting tables and the player statistics contained in those tables originate from Basketball-Reference NBA award pages. The processed CSV records a `source_url` for each row. A public NBA machine-learning repository by gmalim was also used as a reproducibility reference because it documents the same Basketball-Reference data families (regular player data, advanced player data, team data, and award voting data) for 2000-2020.
+```bash
+py src\acquire_data.py
+```
 
-The final submitted dataset is a compact, manually verified research extract rather than a redistributed copy of that repository.
+Run the model-selection and final test pipeline:
 
-## Important scope limitation
+```bash
+py src\train_models.py
+```
 
-The original abstract proposed combining player statistics with team performance. The final reproducible model developed here uses the player statistics that are consistently present on the award-voting tables, but does **not** include a team win-percentage feature. This is reported explicitly as a limitation rather than silently filling inconsistent team records. The MVP error analysis strongly suggests that adding team success is a high-value next step.
+Run the neural seed-stability audit:
 
-The candidate set also consists of the top five actual vote-getters. Therefore the study evaluates **winner ranking among serious candidates**, not league-wide candidate discovery. This avoids an extreme approximately one-winner-versus-hundreds imbalance, but introduces retrospective candidate-selection bias.
+```bash
+py src\check_seed_stability.py
+```
 
-## Software
+Regenerate the figures:
 
-See `requirements.txt`. The main libraries are pandas, NumPy, scikit-learn, PyTorch, SciPy, and Matplotlib.
+```bash
+py src\make_figures.py
+```
+
+Regenerate the editable report:
+
+```bash
+py src\generate_report.py
+```
+
+On macOS/Linux, replace `py` with `python3` and use forward slashes.
+
+## Method summary
+
+### Logistic regression
+
+A separate class-weighted logistic-regression model is trained for each award. The inverse regularization strength `C` is selected using rolling validation only.
+
+### Neural network
+
+The neural model is a feedforward multilayer perceptron. For each season it produces one score per eligible candidate, then applies a groupwise softmax over that season. Cross-entropy loss is computed against the one actual winner. Candidate architectures include small, medium, and larger networks with optional dropout and L2 weight decay.
+
+After model selection, the final neural prediction averages five independently initialized models trained on the same 2001-2017 development history. The final 2018-2020 seasons are evaluated only after all choices are fixed.
+
+## Important limitations
+
+- Twenty seasons are a substantial improvement over the original ten-season design, but award prediction still has relatively few independent season groups.
+- The games-played eligibility threshold is a reproducible project rule, not an official historical voter-eligibility rule.
+- `team_win_pct` is missing for roughly 5% of rows because of historical franchise-code mismatches; these values are imputed from training data without leakage.
+- DPOY is only partially represented by season-level metrics such as DWS and DBPM; tracking and matchup data are not consistently available across the entire period.
+- Award voting remains partly subjective and can reflect context not captured in numerical features.
+
+## Course connection
+
+The project directly applies material from Bishop & Bishop, *Deep Learning: Foundations and Concepts*, including classification, feedforward neural networks, softmax/cross-entropy, gradient-based optimization, backpropagation, regularization, model capacity, and generalization.

@@ -1,0 +1,64 @@
+Selected configs:
+{
+  "MVP": {
+    "heuristic": "BPM",
+    "logistic_C": 1,
+    "capacity": "small",
+    "hidden": "16",
+    "dropout": 0.0,
+    "weight_decay": 0.0,
+    "mrr": 1.0,
+    "top1": 1.0,
+    "top5": 1.0,
+    "pr_auc": 1.0,
+    "median_epoch": 30
+  },
+  "DPOY": {
+    "heuristic": "DBPM",
+    "logistic_C": 3,
+    "capacity": "large_reg",
+    "hidden": "64-32-16",
+    "dropout": 0.3,
+    "weight_decay": 0.001,
+    "mrr": 0.7666666666666667,
+    "top1": 0.6,
+    "top5": 1.0,
+    "pr_auc": 0.7666666666666667,
+    "median_epoch": 18
+  },
+  "ROTY": {
+    "heuristic": "MP",
+    "logistic_C": 0.003,
+    "capacity": "small",
+    "hidden": "16",
+    "dropout": 0.0,
+    "weight_decay": 0.0,
+    "mrr": 0.9,
+    "top1": 0.8,
+    "top5": 1.0,
+    "pr_auc": 0.9,
+    "median_epoch": 39
+  }
+}
+
+Held-out metrics:
+award               model     top1     top3     top5      mrr  mean_winner_rank  percentile_rank  roc_auc   pr_auc
+  MVP  Random expectation 0.002952 0.008855 0.014759 0.018902        170.000000         0.500000 0.500000 0.002950
+  MVP       Heuristic BPM 0.666667 1.000000 1.000000 0.833333          1.333333         0.999048 0.999343 0.805556
+  MVP Logistic regression 0.333333 0.666667 0.666667 0.555556          3.000000         0.993997 0.994083 0.491071
+  MVP      Neural network 0.333333 1.000000 1.000000 0.666667          1.666667         0.998038 0.998028 0.500000
+ DPOY  Random expectation 0.002952 0.008855 0.014759 0.018902        170.000000         0.500000 0.500000 0.002950
+ DPOY      Heuristic DBPM 0.333333 0.333333 0.333333 0.412037          6.000000         0.985395 0.984714 0.157407
+ DPOY Logistic regression 0.666667 0.666667 0.666667 0.672956         18.333333         0.947475 0.959237 0.474731
+ DPOY      Neural network 0.333333 0.666667 1.000000 0.511111          3.000000         0.993964 0.994740 0.493590
+ ROTY  Random expectation 0.017618 0.052854 0.088090 0.081444         29.000000         0.500000 0.500000 0.017544
+ ROTY        Heuristic MP 0.333333 1.000000 1.000000 0.666667          1.666667         0.988125 0.984127 0.458333
+ ROTY Logistic regression 1.000000 1.000000 1.000000 1.000000          1.000000         1.000000 0.996032 0.866667
+ ROTY      Neural network 1.000000 1.000000 1.000000 1.000000          1.000000         1.000000 1.000000 1.000000
+
+Aggregate:
+              model  groups     top1  top1_lo  top1_hi     top3  top3_lo  top3_hi     top5  top5_lo  top5_hi      mrr   mrr_lo   mrr_hi  percentile_rank  percentile_rank_lo  percentile_rank_hi
+Logistic regression       9 0.666667 0.333333 1.000000 0.777778 0.444444 1.000000 0.777778 0.444444 1.000000 0.742837 0.485674 1.000000         0.980491            0.945474            1.000000
+     Neural network       9 0.555556 0.222222 0.888889 0.888889 0.666667 1.000000 1.000000 1.000000 1.000000 0.725926 0.507407 0.925926         0.997334            0.994613            0.999365
+ Selected heuristic       9 0.444444 0.111111 0.777778 0.777778 0.444444 1.000000 0.777778 0.444444 1.000000 0.637346 0.399691 0.847222         0.990856            0.984462            0.997143
+ Random expectation       9 0.007841 0.004374 0.012729 0.023522 0.013122 0.038188 0.039203 0.021870 0.063646 0.039750 0.025020 0.060597         0.500000            0.500000            0.500000

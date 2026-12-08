@@ -1,0 +1,41 @@
+{
+  "MVP": {
+    "heuristic": "BPM",
+    "logistic_C": 1,
+    "capacity": "small",
+    "hidden": "16",
+    "dropout": 0.0,
+    "weight_decay": 0.0,
+    "mrr": 1.0,
+    "top1": 1.0,
+    "top5": 1.0,
+    "pr_auc": 1.0,
+    "median_epoch": 30
+  },
+  "DPOY": {
+    "heuristic": "DBPM",
+    "logistic_C": 3,
+    "capacity": "large_reg",
+    "hidden": "64-32-16",
+    "dropout": 0.3,
+    "weight_decay": 0.001,
+    "mrr": 0.7666666666666667,
+    "top1": 0.6,
+    "top5": 1.0,
+    "pr_auc": 0.7666666666666667,
+    "median_epoch": 18
+  },
+  "ROTY": {
+    "heuristic": "MP",
+    "logistic_C": 0.003,
+    "capacity": "small",
+    "hidden": "16",
+    "dropout": 0.0,
+    "weight_decay": 0.0,
+    "mrr": 0.9,
+    "top1": 0.8,
+    "top5": 1.0,
+    "pr_auc": 0.9,
+    "median_epoch": 39
+  }
+}

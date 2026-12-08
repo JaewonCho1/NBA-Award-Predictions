@@ -1,295 +1,356 @@
 from pathlib import Path
 import json
+import numpy as np
 import pandas as pd
 from docx import Document
 from docx.shared import Inches, Pt
 from docx.enum.text import WD_ALIGN_PARAGRAPH
-from docx.enum.section import WD_SECTION
 from docx.enum.table import WD_TABLE_ALIGNMENT, WD_CELL_VERTICAL_ALIGNMENT
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
-from docx.enum.style import WD_STYLE_TYPE
 
 ROOT=Path(__file__).resolve().parents[1]
-R=ROOT/'results'; F=ROOT/'figures'; OUT=ROOT/'report'/'MAE551_NBA_Award_Predictions_Final_Report.docx'
-metrics=pd.read_csv(R/'test_metrics.csv')
-rankings=pd.read_csv(R/'test_rankings.csv')
-coef=pd.read_csv(R/'logistic_coefficients.csv')
-ngrid=pd.read_csv(R/'nn_validation_grid.csv')
-with open(R/'selected_nn_configs.json') as f: configs=json.load(f)
+R=ROOT/'results'; F=ROOT/'figures'; D=ROOT/'data'
+OUT=ROOT/'report'/'MAE551_NBA_Award_Predictions_Full_League_Final_Report.docx'
+metrics=pd.read_csv(R/'v3_test_metrics.csv')
+agg=pd.read_csv(R/'v3_aggregate_test_metrics.csv')
+rankings=pd.read_csv(R/'v3_test_rankings.csv')
+coef=pd.read_csv(R/'v3_logistic_coefficients.csv')
+rolling=pd.read_csv(R/'v3_rolling_selected_metrics.csv')
+seedstab=pd.read_csv(R/'v3_nn_seed_stability.csv')
+data=pd.read_csv(D/'nba_award_full_league_2001_2020.csv')
+with open(R/'v3_selected_configs.json') as f: configs=json.load(f)
 
-def add_bottom_border(cell, color='D9D9D9', sz='6'):
-    tcPr=cell._tc.get_or_add_tcPr(); borders=tcPr.first_child_found_in('w:tcBorders')
-    if borders is None:
-        borders=OxmlElement('w:tcBorders'); tcPr.append(borders)
-    b=OxmlElement('w:bottom'); b.set(qn('w:val'),'single'); b.set(qn('w:sz'),sz); b.set(qn('w:space'),'0'); b.set(qn('w:color'),color); borders.append(b)
+# Paired bootstrap differences across the same nine held-out award-seasons.
+rng=np.random.default_rng(42)
+def paired_diff(a,b,B=20000):
+    aa=rankings[rankings.model==a].set_index(['award','season_end']).mrr
+    bb=rankings[rankings.model==b].set_index(['award','season_end']).mrr
+    d=(aa-bb).dropna().to_numpy(float)
+    sims=np.array([rng.choice(d,len(d),replace=True).mean() for _ in range(B)])
+    return float(d.mean()),float(np.quantile(sims,.025)),float(np.quantile(sims,.975))
+log_nn=paired_diff('Logistic regression','Neural network')
 
-def set_cell_shading(cell, fill):
+# heuristic labels differ by award; align them manually.
+h=rankings[rankings.model.str.startswith('Heuristic ')].set_index(['award','season_end']).mrr
+for_model={}
+for m in ['Logistic regression','Neural network']:
+    s=rankings[rankings.model==m].set_index(['award','season_end']).mrr
+    d=(s-h).dropna().to_numpy(float); sims=np.array([rng.choice(d,len(d),replace=True).mean() for _ in range(20000)])
+    for_model[m]=(float(d.mean()),float(np.quantile(sims,.025)),float(np.quantile(sims,.975)))
+
+
+def shade(cell,fill='EDEDED'):
     tcPr=cell._tc.get_or_add_tcPr(); shd=OxmlElement('w:shd'); shd.set(qn('w:fill'),fill); tcPr.append(shd)
 
-def add_page_number(paragraph):
-    paragraph.alignment=WD_ALIGN_PARAGRAPH.CENTER
-    run=paragraph.add_run()
-    fldChar1=OxmlElement('w:fldChar'); fldChar1.set(qn('w:fldCharType'),'begin')
-    instrText=OxmlElement('w:instrText'); instrText.set(qn('xml:space'),'preserve'); instrText.text=' PAGE '
-    fldChar2=OxmlElement('w:fldChar'); fldChar2.set(qn('w:fldCharType'),'end')
-    run._r.append(fldChar1); run._r.append(instrText); run._r.append(fldChar2)
+def set_cell_text(cell,text,size=8.2,bold=False):
+    cell.text=str(text)
+    cell.vertical_alignment=WD_CELL_VERTICAL_ALIGNMENT.CENTER
+    for p in cell.paragraphs:
+        p.paragraph_format.space_after=Pt(0)
+        for r in p.runs:
+            r.font.name='Times New Roman'; r._element.rPr.rFonts.set(qn('w:ascii'),'Times New Roman'); r._element.rPr.rFonts.set(qn('w:hAnsi'),'Times New Roman')
+            r.font.size=Pt(size); r.bold=bold
 
-def add_table(doc, headers, rows, widths=None, font_size=8.5):
-    t=doc.add_table(rows=1, cols=len(headers)); t.alignment=WD_TABLE_ALIGNMENT.CENTER; t.style='Table Grid'
+def page_number(p):
+    p.alignment=WD_ALIGN_PARAGRAPH.CENTER
+    run=p.add_run(); a=OxmlElement('w:fldChar'); a.set(qn('w:fldCharType'),'begin')
+    b=OxmlElement('w:instrText'); b.set(qn('xml:space'),'preserve'); b.text=' PAGE '
+    c=OxmlElement('w:fldChar'); c.set(qn('w:fldCharType'),'end'); run._r.extend([a,b,c])
+
+def add_table(doc,headers,rows,font=8.0,widths=None):
+    t=doc.add_table(rows=1,cols=len(headers)); t.style='Table Grid'; t.alignment=WD_TABLE_ALIGNMENT.CENTER
+    t.autofit=True
     for i,h in enumerate(headers):
-        c=t.rows[0].cells[i]; c.text=str(h); set_cell_shading(c,'EDEDED'); c.vertical_alignment=WD_CELL_VERTICAL_ALIGNMENT.CENTER
-        for run in c.paragraphs[0].runs: run.bold=True; run.font.size=Pt(font_size)
+        set_cell_text(t.rows[0].cells[i],h,font,True); shade(t.rows[0].cells[i])
     for row in rows:
         cells=t.add_row().cells
-        for i,v in enumerate(row):
-            cells[i].text=str(v)
-            for p in cells[i].paragraphs:
-                for run in p.runs: run.font.size=Pt(font_size)
-    if widths:
-        for row in t.rows:
-            for i,w in enumerate(widths): row.cells[i].width=Inches(w)
-    doc.add_paragraph()
+        for i,v in enumerate(row): set_cell_text(cells[i],v,font,False)
+    p=doc.add_paragraph(); p.paragraph_format.space_after=Pt(1)
     return t
 
-def add_fig(doc, filename, caption, width=5.9):
-    p=doc.add_paragraph(); p.alignment=WD_ALIGN_PARAGRAPH.CENTER
-    p.add_run().add_picture(str(F/filename), width=Inches(width))
-    cp=doc.add_paragraph(); cp.alignment=WD_ALIGN_PARAGRAPH.CENTER
-    r=cp.add_run(caption); r.italic=True; r.font.size=Pt(9)
-    return cp
+def fig(doc,name,caption,width=6.0):
+    p=doc.add_paragraph(); p.alignment=WD_ALIGN_PARAGRAPH.CENTER; p.paragraph_format.space_after=Pt(1)
+    p.add_run().add_picture(str(F/name),width=Inches(width))
+    cp=doc.add_paragraph(); cp.alignment=WD_ALIGN_PARAGRAPH.CENTER; cp.paragraph_format.space_after=Pt(5)
+    r=cp.add_run(caption); r.italic=True; r.font.name='Times New Roman'; r.font.size=Pt(9)
 
-def add_eq(doc,text):
-    p=doc.add_paragraph(); p.alignment=WD_ALIGN_PARAGRAPH.CENTER
+def eq(doc,text):
+    p=doc.add_paragraph(); p.alignment=WD_ALIGN_PARAGRAPH.CENTER; p.paragraph_format.space_after=Pt(5)
     r=p.add_run(text); r.font.name='Cambria Math'; r.font.size=Pt(11)
 
 def body(doc,text):
-    p=doc.add_paragraph(); p.style='Body Text'; p.add_run(text); return p
+    p=doc.add_paragraph(style='Body Text'); p.add_run(text); return p
 
 def bullet(doc,text):
     p=doc.add_paragraph(style='List Bullet'); p.add_run(text); return p
 
-def heading(doc,text,level=1):
-    return doc.add_heading(text,level=level)
+def h(doc,text,level=1): return doc.add_heading(text,level=level)
 
 # Document setup
 doc=Document(); sec=doc.sections[0]
-sec.top_margin=Inches(.78); sec.bottom_margin=Inches(.72); sec.left_margin=Inches(.88); sec.right_margin=Inches(.88)
+sec.top_margin=Inches(.70); sec.bottom_margin=Inches(.65); sec.left_margin=Inches(.80); sec.right_margin=Inches(.80)
 styles=doc.styles
-styles['Normal'].font.name='Times New Roman'; styles['Normal'].font.size=Pt(10.5)
-styles['Body Text'].font.name='Times New Roman'; styles['Body Text'].font.size=Pt(10.5); styles['Body Text'].paragraph_format.space_after=Pt(6); styles['Body Text'].paragraph_format.line_spacing=1.05
-for s in ['Title','Heading 1','Heading 2','Heading 3']:
-    styles[s].font.name='Times New Roman'
-styles['Title'].font.size=Pt(20); styles['Title'].font.bold=True
-styles['Heading 1'].font.size=Pt(14); styles['Heading 1'].font.bold=True
-styles['Heading 2'].font.size=Pt(12); styles['Heading 2'].font.bold=True
-styles['Heading 3'].font.size=Pt(11); styles['Heading 3'].font.bold=True
-styles['Heading 1'].paragraph_format.space_before=Pt(10); styles['Heading 1'].paragraph_format.space_after=Pt(4)
-styles['Heading 2'].paragraph_format.space_before=Pt(7); styles['Heading 2'].paragraph_format.space_after=Pt(3)
-# page numbers
-for s in doc.sections: add_page_number(s.footer.paragraphs[0])
+for st in ['Normal','Body Text']:
+    styles[st].font.name='Times New Roman'; styles[st].font.size=Pt(10.3)
+styles['Body Text'].paragraph_format.space_after=Pt(5); styles['Body Text'].paragraph_format.line_spacing=1.04
+for st in ['Title','Heading 1','Heading 2','Heading 3']: styles[st].font.name='Times New Roman'
+styles['Heading 1'].font.size=Pt(14); styles['Heading 1'].font.bold=True; styles['Heading 1'].paragraph_format.space_before=Pt(8); styles['Heading 1'].paragraph_format.space_after=Pt(3)
+styles['Heading 2'].font.size=Pt(12); styles['Heading 2'].font.bold=True; styles['Heading 2'].paragraph_format.space_before=Pt(6); styles['Heading 2'].paragraph_format.space_after=Pt(2)
+for s in doc.sections: page_number(s.footer.paragraphs[0])
 
 # Title page
-p=doc.add_paragraph(); p.alignment=WD_ALIGN_PARAGRAPH.CENTER; p.space_after=Pt(20)
+p=doc.add_paragraph(); p.alignment=WD_ALIGN_PARAGRAPH.CENTER; p.paragraph_format.space_before=Pt(95)
 r=p.add_run('Machine Learning and NBA Award Predictions'); r.bold=True; r.font.size=Pt(22); r.font.name='Times New Roman'
-p=doc.add_paragraph(); p.alignment=WD_ALIGN_PARAGRAPH.CENTER
-r=p.add_run('MAE 551/451 - Applied Machine Learning for Mechanical and Aerospace Engineers'); r.font.size=Pt(12)
+p=doc.add_paragraph(); p.alignment=WD_ALIGN_PARAGRAPH.CENTER; r=p.add_run('Full-League Historical Ranking Study'); r.italic=True; r.font.size=Pt(14)
+p=doc.add_paragraph(); p.alignment=WD_ALIGN_PARAGRAPH.CENTER; p.add_run('MAE 551/451 - Applied Machine Learning for Mechanical and Aerospace Engineers').font.size=Pt(11.5)
 for txt in ['Jaewon Choi and Kiedis Connell','Arizona State University','Fall 2026','Instructor: Dr. Houlong Zhuang']:
     p=doc.add_paragraph(); p.alignment=WD_ALIGN_PARAGRAPH.CENTER; p.add_run(txt).font.size=Pt(11)
-doc.add_paragraph('\n')
-p=doc.add_paragraph(); p.alignment=WD_ALIGN_PARAGRAPH.CENTER
-r=p.add_run('Final Project Report'); r.bold=True; r.font.size=Pt(14)
+doc.add_paragraph('\n\n')
+p=doc.add_paragraph(); p.alignment=WD_ALIGN_PARAGRAPH.CENTER; rr=p.add_run('Final Project Report'); rr.bold=True; rr.font.size=Pt(14)
 doc.add_page_break()
 
-heading(doc,'Abstract',1)
-body(doc,"NBA award voting is an appealing test case for applied machine learning because the inputs are measurable but the target is partly subjective. This project asks whether regular-season player statistics can rank the eventual winner of the NBA Most Valuable Player (MVP), Defensive Player of the Year (DPOY), and Rookie of the Year (ROTY) awards above other serious candidates. A compact dataset was constructed from Basketball-Reference award tables for ten seasons from 2010-11 through 2019-20. For each award and season, the top five vote-getters were retained, giving 150 candidate-season observations. The models used 13 player-performance features while explicitly excluding award rank, vote totals, vote share, player identity, and team identity from the inputs. The first six seasons were used for training, the next two for validation, and the final two seasons for a genuinely held-out test.")
-body(doc,"Two model families were compared. The baseline was class-weighted logistic regression. The deep-learning model was a feedforward neural network implemented in PyTorch. Rather than treating the five finalists as independent binary examples, the network produced one score per candidate and a season-level softmax distribution, with cross-entropy loss on the actual winner. Capacity, dropout, and L2 weight decay were selected using only validation seasons. Evaluation emphasized ranking metrics because one winner is chosen per award-season. Across the six held-out award-season cases, both model families ranked two winners first. Logistic regression had a slightly higher aggregate mean reciprocal rank (0.597 versus 0.575) and better average Top-3 performance, while the neural network achieved the higher average precision-recall AUC. The clearest result was ROTY: both methods ranked Luka Doncic first in 2018-19 and Ja Morant first in 2019-20, and the neural network achieved perfect held-out ROTY ranking. MVP and DPOY were substantially harder. These failures are informative: player-only box-score and Win Shares features do not fully represent team success, defensive impact, availability context, and voting preferences. The study therefore demonstrates both the usefulness and the limitations of supervised learning for a human-voted sports outcome, while directly applying course concepts in classification, neural networks, gradient-based optimization, backpropagation, regularization, and generalization.")
+h(doc,'Abstract',1)
+body(doc,"This project tests whether regular-season statistics can identify the NBA Most Valuable Player (MVP), Defensive Player of the Year (DPOY), and Rookie of the Year (ROTY) from a realistic pre-vote player pool. The final dataset covers 20 seasons from 2000-01 through 2019-20. For MVP and DPOY, each season contains roughly 310-351 players who passed a games-played eligibility filter; ROTY contains 39-62 first-year players per season. In total, the three award tasks contain 14,214 award-candidate rows. Award outcomes are used only as labels. Player identity, team identity, and voting information are not model inputs.")
+body(doc,"We compare three levels of complexity: a simple basketball-statistic ranking, class-weighted logistic regression, and a feedforward neural network implemented in PyTorch. Model choices are made with rolling chronological validation on seasons ending in 2013-2017. The final 2017-18, 2018-19, and 2019-20 seasons are untouched until testing. The neural network uses a season-level softmax and cross-entropy loss so it learns one winner among the full eligible pool. Both learned models are refit on the same 2001-2017 development history before final testing, and the final neural prediction averages five random initializations.")
+body(doc,"Across nine held-out award-season cases, logistic regression ranks the winner first in six cases and has aggregate MRR = 0.743. The neural ensemble ranks the winner first in five cases, places eight of nine winners in the top three, and places all nine in the top five, with aggregate MRR = 0.726. The selected simple heuristics reach MRR = 0.637, while random ranking has expected MRR = 0.040. A paired season bootstrap gives a logistic-minus-neural MRR difference of only 0.017 with a wide interval crossing zero, so the results do not support a strong claim that one learned model is generally better. The main result is that both learned models can narrow a full NBA player pool to a very small set of plausible winners, while MVP and DPOY errors still show the importance of team context, defensive measurement, and voter judgment.")
 
-heading(doc,'1. Introduction',1)
-body(doc,"Each NBA season ends with a set of individual awards that summarize how players were judged by media voters. The outcome is not random, but it is also not determined by a single formula. A Most Valuable Player candidate may combine scoring, efficiency, playmaking, durability, and team success. A Defensive Player of the Year candidate may create value through rim protection, switching, positioning, communication, and team defensive structure, only part of which appears in traditional box scores. Rookie of the Year voting usually compares a much smaller group of first-year players and often tracks playing time and offensive production more directly. These differences make the three awards a useful controlled comparison for machine learning.")
-body(doc,"The project began from the proposal that feedforward neural networks could be trained on historical statistics and compared with a simpler logistic-regression baseline. That proposal maps directly to the supervised-learning material emphasized in Bishop and Bishop: single-layer classification, deep neural networks, gradient descent, backpropagation, and regularization [1]. The objective was not to force a large or fashionable architecture onto a small tabular dataset. Instead, the goal was to test whether additional nonlinear capacity actually improves generalization to future seasons, and to explain failures when it does not.")
-body(doc,"The central research question is: given the regular-season statistics of a small set of leading award candidates, can a model rank the eventual winner first in an unseen season? Three secondary questions follow. First, is logistic regression competitive with a neural network when the number of training seasons is small? Second, does increasing network capacity or regularization improve held-out ranking? Third, do the features that matter differ in intuitive ways between MVP, DPOY, and ROTY?")
-body(doc,"A major design decision was to formulate the final experiment as retrospective ranking among the top five actual vote-getters, not as league-wide candidate discovery. A league-wide binary classifier would contain one positive player and hundreds of negatives each season; raw accuracy would then be nearly meaningless. Restricting to five serious candidates makes ranking interpretable and creates a consistent one-of-five decision. The tradeoff is candidate-selection bias: the experiment does not answer whether a model can identify the five finalists before voting. This limitation is treated explicitly throughout the report.")
-add_fig(doc,'workflow.png','Figure 1. End-to-end experimental workflow. Award-voting information is used only to construct labels and evaluate rankings, never as an input feature.',6.2)
+h(doc,'1. Introduction',1)
+body(doc,"NBA awards are a useful machine-learning problem because most inputs are numerical, but the final label comes from human voting. A player can lead the league in a statistic and still lose because voters also consider team success, defense, games played, role, and season context. That makes the problem a good way to test both prediction and model limitations.")
+body(doc,"Our original proposal was to compare feedforward neural networks with a simpler logistic-regression baseline. That matches the course material in Bishop and Bishop: classification, deep neural networks, gradient descent, backpropagation, regularization, and generalization [1]. The final version keeps those ideas but makes the data and evaluation more realistic. Instead of giving the models the eventual top five vote-getters, the primary experiment starts from a pre-vote eligible pool covering the full league.")
+body(doc,"The main research question is: using only regular-season player and team-performance statistics available before award voting, can a model rank the eventual winner near the top of a future season's eligible pool? We also ask whether a neural network improves on logistic regression, whether either learned model improves on a simple basketball statistic, and whether the important features differ across MVP, DPOY, and ROTY.")
+fig(doc,'v3_workflow.png','Figure 1. End-to-end full-league workflow. Voting outcomes are used to create labels, not to select the primary candidate pool.',6.5)
 
-heading(doc,'2. Course Concepts and Technical Background',1)
-heading(doc,'2.1 Logistic classification baseline',2)
-body(doc,"The baseline follows the single-layer classification framework developed in Chapter 5 of Bishop and Bishop [1]. For a standardized feature vector x, logistic regression first forms a linear score z = w^T x + b and then maps that score to a probability with the sigmoid function. The model is intentionally limited: the log-odds are linear in the input features. That limitation is useful because it creates an interpretable benchmark. If the neural network cannot improve on this model, extra nonlinear capacity is not justified by the data.")
-add_eq(doc,'p(y = 1 | x) = sigmoid(w^T x + b) = 1 / (1 + exp(-(w^T x + b)))')
-body(doc,"The implementation used scikit-learn [4] with balanced class weights. The regularization strength C was selected on validation seasons. After C was selected, the baseline was refit on the combined training and validation seasons and evaluated once on the held-out test seasons. Because the final prediction task is ranking, the logistic probability is used primarily as a monotonic score for ordering candidates.")
+h(doc,'2. Course Concepts and Model Formulation',1)
+h(doc,'2.1 Logistic regression',2)
+body(doc,"Logistic regression is our interpretable baseline. After preprocessing, it creates a linear score from the standardized inputs and maps that score through the sigmoid function. Balanced class weights are used because there is only one winner among hundreds of eligible players for MVP and DPOY.")
+eq(doc,'p(y = 1 | x) = 1 / (1 + exp(-(w^T x + b)))')
+body(doc,"The model is intentionally simple. Its log-odds are linear in the inputs, so it gives us a clear test of whether a nonlinear neural network is actually needed. The inverse regularization strength C is selected only from rolling validation seasons.")
 
-heading(doc,'2.2 Feedforward neural network',2)
-body(doc,"The neural model implements the feedforward computation described in Chapters 6-8 of the course text [1]. Each hidden layer applies an affine transformation followed by a rectified linear unit (ReLU). For layer l, the activation can be written as h_l = ReLU(W_l h_(l-1) + b_l). The final layer outputs one scalar score for each candidate. Backpropagation computes derivatives of the loss with respect to every weight and bias, and Adam uses those gradients to update the parameters. Although Adam is an adaptive optimizer rather than plain gradient descent, the optimization principle is the same: parameters move in directions informed by the gradient of an objective.")
-add_eq(doc,'h_1 = ReLU(W_1 x + b_1),     h_2 = ReLU(W_2 h_1 + b_2),     s = W_o h_L + b_o')
-body(doc,"Because each season has exactly one award winner among five retained candidates, the final network uses a groupwise softmax rather than five unrelated sigmoid outputs. If s_i is the network score for candidate i in a season, the normalized probability for that candidate is p_i = exp(s_i) / sum_j exp(s_j). The season-level loss is the negative log-probability assigned to the true winner. This is ordinary cross-entropy applied to a one-of-five choice and is closer to the real ranking task than independent binary predictions.")
-add_eq(doc,'p_i = exp(s_i) / sum_j exp(s_j),              L_season = -log(p_winner)')
+h(doc,'2.2 Feedforward neural network',2)
+body(doc,"The neural model follows the feedforward computation used in Chapters 6-9 of the course text [1]. Each hidden layer applies a linear transformation followed by a ReLU activation. Depending on the selected configuration, dropout and L2 weight decay are added to reduce overfitting.")
+eq(doc,'h_l = ReLU(W_l h_(l-1) + b_l)')
+body(doc,"The final layer gives one raw score to every eligible player in an award-season. We apply softmax within that season, not across unrelated seasons. If there are N eligible players and s_i is player i's score, the normalized winner probability is")
+eq(doc,'p_i = exp(s_i) / sum_(j=1)^N exp(s_j)')
+body(doc,"The loss is the negative log-probability assigned to the actual winner. Backpropagation computes the gradient of that loss with respect to every network weight, and Adam uses those gradients to update the model.")
+eq(doc,'L_season = -log(p_winner)')
+body(doc,"This groupwise formulation matches the real question better than treating hundreds of player rows as unrelated yes/no examples: the model must decide which player should be ranked highest within each season.")
 
-heading(doc,'2.3 Generalization, regularization, and model capacity',2)
-body(doc,"Chapter 9 emphasizes that strong training performance is not the same as strong generalization [1]. That distinction is central here because the number of independent seasons is small. Three capacities were tested: a small network with one 16-unit hidden layer, a medium network with 32 and 16 hidden units, and a large network with 64, 32, and 16 hidden units. Dropout rates of 0 and 0.3 and L2 weight decay values of 0 and 10^-3 were crossed with those capacities. Hyperparameters were never chosen by looking at the test seasons.")
-add_eq(doc,'L_regularized = L_data + lambda * ||w||_2^2')
-body(doc,"The experiment therefore treats model capacity as an empirical question. A larger network can represent more complex functions, but on a small tabular dataset that flexibility may increase variance rather than discover useful nonlinear structure. Dropout injects stochastic masking during training, while L2 weight decay discourages unnecessarily large weights. Early stopping on validation cross-entropy provides an additional regularization mechanism.")
+h(doc,'2.3 Ranking metrics',2)
+body(doc,"Raw classification accuracy would be misleading in a league-wide task because almost every player is a non-winner. We therefore focus on ranking. Top-1 asks whether the winner is ranked first, Top-3 and Top-5 measure whether the winner reaches a short list, and mean reciprocal rank (MRR) rewards near-misses.")
+eq(doc,'MRR = (1 / S) sum_s (1 / r_s)')
+body(doc,"A first-place winner contributes 1.0, second contributes 0.5, fifth contributes 0.2, and a winner ranked 50th contributes only 0.02. We also report ROC-AUC, precision-recall AUC, and percentile rank as supporting measures. Precision-recall analysis is especially useful when positives are rare [8,9].")
 
-heading(doc,'2.4 Imbalance and ranking metrics',2)
-body(doc,"Award prediction is naturally imbalanced. A league-wide season would have one winner and several hundred non-winners. Research on imbalanced learning warns that accuracy can be misleading under such class skew [6], and precision-recall analysis is often more informative than ROC analysis when positives are rare [7]. The top-five candidate restriction reduces the candidate-level ratio to one winner and four non-winners, but the final decision is still intrinsically one-of-five. For that reason, the primary metrics are Top-1 accuracy, Top-3 accuracy, and mean reciprocal rank (MRR). ROC-AUC and precision-recall AUC are retained as supporting candidate-level measures.")
-add_eq(doc,'MRR = (1 / S) * sum_s (1 / r_s),    where r_s is the predicted rank of the true winner in season s')
+h(doc,'3. Data Sources and Dataset Construction',1)
+h(doc,'3.1 Historical player-season source',2)
+body(doc,"The player-season table comes from the public NBA_Stats_and_MVP_Predictor repository, which documents a Kaggle dataset containing NBA player statistics and MVP voting information [3]. The source includes standard box-score statistics, Basketball-Reference-style advanced statistics, and team win percentage for seasons through 2020. We use seasons ending in 2001-2020 so that all three award tasks have a consistent 20-season window.")
+body(doc,"MVP winners are identified from the source MVP voting field before that field is removed. DPOY and ROTY winner labels are checked against NBA award-history pages [4,5]. The final model-ready CSV does not contain MVP vote share, vote rank, vote totals, or any other voting variable.")
 
-heading(doc,'3. Dataset and Preprocessing',1)
-heading(doc,'3.1 Data source and construction',2)
-body(doc,"Basketball-Reference award pages were used as the primary data source [2]. Those pages combine voting results with a compact set of season statistics for each vote-getter. Ten seasons were extracted, from 2010-11 through 2019-20, for MVP, DPOY, and ROTY. For each award-season pair, the first five rows of the voting table were retained. The final dataset therefore contains 10 seasons x 3 awards x 5 candidates = 150 observations and 30 positive winner labels.")
-body(doc,"A public NBA machine-learning repository by gmalim was used as a reproducibility and source-structure reference [3]. It documents Basketball-Reference data families for regular player statistics, advanced statistics, team statistics, rookie statistics, and award voting from 2000-2020. The present project does not copy that repository's modeling results. Instead, it uses a compact independently constructed extract so that every row and leakage-sensitive column can be audited directly.")
-add_fig(doc,'class_distribution.png','Figure 2. Candidate-level class distribution. Each award contains 50 candidate rows and 10 winners.',5.6)
+h(doc,'3.2 Pre-vote candidate pools',2)
+body(doc,"The biggest change from the earlier version is candidate construction. MVP and DPOY use all players who appeared in at least half of the maximum games played in that season, with a floor of 20 games. This is a project eligibility rule, not an official NBA award rule. Its purpose is to remove very small-sample players without using any voting result. ROTY includes first-year players with at least 20 games. Rookie status is determined from each player's first observed NBA season in the source history.")
+body(doc,"This produces 6,591 MVP rows, 6,591 DPOY rows, and 1,032 ROTY rows. Because MVP and DPOY are separate prediction tasks, the same player-season can appear once in each award table. The 14,214 rows should therefore not be interpreted as 14,214 independent seasons; the true historical unit is the award-season, with 20 seasons for each award.")
+fig(doc,'v3_candidate_pool_sizes.png','Figure 2. Size of the primary pre-vote candidate pool by season. MVP and DPOY typically contain more than 300 eligible players; ROTY contains roughly 40-60 rookies.',6.2)
 
-heading(doc,'3.2 Features and leakage control',2)
-body(doc,"The final feature vector contains 13 numerical variables. They include workload (games and minutes), box-score production, shooting percentages, and two Win Shares measures. Critically, award voting fields are not used as predictors. Rank, first-place votes, points won, maximum voting points, and vote share all contain direct information about the target and would create severe leakage. Player name and team abbreviation are also excluded, preventing the model from memorizing identities or team labels.")
-feat_rows=[
-('age','Player age','Yes'),('G','Games played','Yes'),('MP','Minutes per game','Yes'),('PTS','Points per game','Yes'),('TRB','Total rebounds per game','Yes'),('AST','Assists per game','Yes'),('STL','Steals per game','Yes'),('BLK','Blocks per game','Yes'),('FG%','Field-goal percentage','Yes'),('3P%','Three-point percentage','Yes'),('FT%','Free-throw percentage','Yes'),('WS','Win Shares','Yes'),('WS/48','Win Shares per 48 minutes','Yes'),('vote_share / points / rank','Award voting outcome','No - leakage'),('player / team','Identifiers','No')]
-add_table(doc,['Variable','Description','Model input?'],feat_rows,widths=[1.2,3.5,1.2],font_size=8.5)
-body(doc,"Eight missing three-point percentages occur for candidates who either did not attempt a meaningful three-point sample or had a blank value in the source table. Missing 3P% values are median-imputed using only the training data. All model features are then standardized as x' = (x - mu_train) / sigma_train. The imputer and scaler are fit on training seasons and applied unchanged to validation and test seasons, preventing future-season information from entering preprocessing.")
-add_eq(doc,"x' = (x - mean_train) / standard_deviation_train")
-add_fig(doc,'feature_correlations.png','Figure 3. Correlations among the numerical player features, winner label, and vote share. Voting share is shown for analysis only and is not a model input.',5.8)
+h(doc,'3.3 Features and leakage control',2)
+body(doc,"The final numerical feature set contains 24 variables. It includes availability and role (age, games, starts, minutes), box-score production, shooting percentages, advanced value statistics, defensive statistics, usage, and team win percentage. Player name, team abbreviation, rookie flag, and award label are kept only as metadata or labels and are not part of the numerical feature matrix.")
+rows=[
+['Availability / role','age, G, GS, MP'],
+['Box score','PTS, TRB, AST, STL, BLK'],
+['Shooting','FG%, 3P%, FT%, TS%'],
+['Advanced value','PER, OWS, DWS, WS, WS/48, OBPM, DBPM, BPM, VORP, USG%'],
+['Team context','team win percentage']]
+add_table(doc,['Feature group','Variables'],rows,font=8.4)
+body(doc,"All missing values are handled inside the training fold. The imputer uses the training median, and StandardScaler is fitted only on the training rows before being applied to validation or test rows. Team win percentage is missing in about 5% of rows because several historical franchise abbreviations in the public source do not match its team-record join. The winners are still correctly labeled; missing team values are imputed using the same training-only rule rather than filled with future-season information.")
+eq(doc,"x' = (x - mean_train) / standard_deviation_train")
+fig(doc,'v3_team_win_missingness.png','Figure 3. Missing team win-percentage rate in the model-ready rows. These values are median-imputed inside each training fold.',5.4)
 
-heading(doc,'3.3 Chronological split',2)
-body(doc,"Randomly splitting players would allow candidates from the same historical season to appear in both training and testing, which would be unrealistic for the intended use. The data are therefore divided by time. Seasons ending in 2011-2016 form the training set, 2017-2018 form the validation set, and 2019-2020 form the test set. The same split is applied separately to all three awards. This creates six independent training seasons, two validation seasons, and two held-out test seasons per award.")
-add_fig(doc,'season_split.png','Figure 4. Chronological split. The test seasons are never used for preprocessing, hyperparameter selection, or early stopping.',6.0)
-body(doc,"The 2011-12 lockout season and the shortened 2019-20 season create natural schedule-length variation. Games played and Win Shares therefore have different season-length contexts. The model is allowed to learn from games played as an availability signal, but this schedule variation is another reason to interpret individual coefficients cautiously.")
+h(doc,'4. Experimental Design',1)
+h(doc,'4.1 Chronological model selection',2)
+body(doc,"Randomly splitting player rows would mix the same historical environment across train and test and would not match the way the model would be used. We therefore split by season. Seasons ending in 2001-2017 form the development history. Model selection uses five expanding-window validation years ending in 2013, 2014, 2015, 2016, and 2017. The final seasons ending in 2018, 2019, and 2020 are untouched until all choices are fixed.")
+fig(doc,'v3_time_design.png','Figure 4. Chronological design. Rolling validation uses only earlier seasons; 2018-2020 are reserved for final testing.',6.6)
+body(doc,"For example, the 2015 validation fold trains only on seasons before 2015. Its imputer, scaler, logistic coefficients, and neural-network weights are all fit without looking at 2015 or any later season. This same rule is repeated for every validation year.")
 
-heading(doc,'3.4 Scope change from the original abstract',2)
-body(doc,"The original abstract proposed using both player statistics and team performance. The final reproducible extract uses the player-level features that appear consistently beside award voting in the source tables. A team win-percentage variable was not added after the fact from an inconsistently matched secondary table. This is a deliberate transparency choice, not an assumption that team success is irrelevant. In fact, the MVP failure analysis strongly suggests the opposite. The public source structure confirms that separate team-performance tables exist [3], and joining a verified team-season record is the highest-priority extension of the work.")
-
-heading(doc,'4. Experimental Methodology',1)
-heading(doc,'4.1 Logistic-regression baseline',2)
-body(doc,"A separate logistic-regression model is fit for each award. Candidate rows are labeled 1 for the winner and 0 otherwise. Balanced class weights counter the remaining four-to-one candidate imbalance. The inverse regularization strength C is selected from {0.01, 0.03, 0.1, 0.3, 1, 3, 10, 30} using validation ranking and precision-recall performance. The selected C values are 0.1 for MVP, 0.01 for DPOY, and 0.03 for ROTY. The especially strong DPOY regularization is an early signal that the available defensive features provide weak and unstable separation.")
-
-heading(doc,'4.2 Neural-network capacity and regularization experiment',2)
-body(doc,"For every award, 12 neural configurations were evaluated: three capacities x two dropout settings x two weight-decay settings. Each configuration was trained with three fixed random seeds (7, 42, and 101) so that a single lucky initialization did not determine model selection. Adam used a learning rate of 0.02. Early stopping monitored validation season-level cross-entropy with patience of 35 epochs. Configuration selection prioritized validation MRR, followed by Top-1 accuracy, precision-recall AUC, and cross-entropy as tie-breakers.")
-config_rows=[]
+h(doc,'4.2 Baselines and model selection',2)
+body(doc,"Each award has a small set of basketball heuristics chosen before final testing. MVP compares points, Win Shares, WS/48, PER, BPM, VORP, and team win percentage. DPOY compares DWS, DBPM, blocks, steals, team win percentage, WS/48, and BPM. ROTY compares points, Win Shares, WS/48, PER, BPM, VORP, and minutes. The selected heuristic is the one with the highest average rolling-validation MRR, so the final test is not used to pick the best statistic.")
+body(doc,"Logistic regression selects C from a compact grid. The neural search compares four course-level architectures: a 16-unit small network without regularization, the same small network with dropout and L2, a 32-16 network with dropout and L2, and a 64-32-16 network with dropout and L2. The search is intentionally small because a large hyperparameter grid could overfit the validation seasons.")
+selrows=[]
+roll_summary=rolling.groupby(['award','model']).mrr.mean().reset_index()
 for a in ['MVP','DPOY','ROTY']:
-    c=configs[a]; config_rows.append([a,c['capacity'],c['hidden'],f"{c['dropout']:.1f}",f"{c['weight_decay']:.3g}",f"{c['val_mrr']:.3f}",c['median_best_epoch']])
-add_table(doc,['Award','Capacity','Hidden units','Dropout','Weight decay','Val. MRR','Median best epoch'],config_rows,font_size=8.0)
-body(doc,"All three awards selected the small 16-unit architecture. MVP and DPOY selected weight decay of 10^-3, while ROTY selected no weight decay. All three selected 0.3 dropout. The marginal averages across the entire grid should not be overinterpreted: small networks produced the highest mean validation MRR (0.571), while medium and large networks were approximately 0.496 and 0.494. Dropout and weight decay did not improve every configuration on average, but they were useful within the selected small-network combinations. This interaction is consistent with regularization being data- and capacity-dependent rather than universally beneficial.")
-add_fig(doc,'capacity_dropout_validation.png','Figure 5. Validation MRR across capacity and dropout settings, averaged across awards and weight-decay choices. Small networks generalize best in this small-data regime.',5.9)
-add_fig(doc,'weight_decay_validation.png','Figure 6. Marginal validation effect of L2 weight decay. The overall effect is modest, emphasizing that capacity reduction was more important than stronger regularization.',5.4)
+    c=configs[a]
+    lm=float(roll_summary[(roll_summary.award==a)&(roll_summary.model=='Logistic regression')].mrr.iloc[0])
+    nm=float(roll_summary[(roll_summary.award==a)&(roll_summary.model=='Neural network')].mrr.iloc[0])
+    selrows.append([a,c['heuristic'],c['logistic_C'],c['capacity'],c['hidden'],c['dropout'],c['weight_decay'],f'{lm:.3f}',f'{nm:.3f}'])
+doc.add_page_break()
+add_table(doc,['Award','Heuristic','C','NN config','Hidden','Dropout','L2','Log val MRR','NN val MRR'],selrows,font=7.2)
 
-heading(doc,'4.3 Evaluation protocol',2)
-body(doc,"For each held-out season, candidate probabilities are converted to a ranking. Top-1 is 1 only when the actual award winner has the highest predicted score. Top-3 asks whether the winner is at least among the three highest-scoring candidates. MRR rewards correct or near-correct placement continuously. Supporting metrics include ROC-AUC, precision-recall AUC, and the Spearman correlation between model score and actual vote share. Vote share is used only after prediction for analysis.")
-body(doc,"The use of only two test seasons per award means Top-1 values can change only in increments of 0.5. For that reason, the report treats metrics as descriptive evidence rather than precise population estimates. Award-specific error analysis is at least as important as a single aggregate score.")
+h(doc,'4.3 Fair final refit and seed handling',2)
+body(doc,"After selection, both learned model families are given the same development history. Logistic regression is refit on all 2001-2017 rows. For the neural network, the median best epoch observed during rolling validation is fixed, a fresh model is initialized, and the model is trained on all 2001-2017 rows for that many epochs. Five independently initialized final networks are averaged for the held-out prediction.")
+body(doc,"We also repeated the selected neural configuration across three seeds on the rolling folds as a stability check. MVP is completely stable across those seeds, and ROTY remains strong. DPOY is much more seed-sensitive: its rolling MRR ranges from 0.402 to 0.767 when averaged by seed. We keep this result in the report because it is evidence that DPOY is the least stable task, not something that should be hidden by reporting only the best initialization.")
 
-heading(doc,'5. Results',1)
-heading(doc,'5.1 Held-out quantitative results',2)
+h(doc,'4.4 Random expectation and uncertainty',2)
+body(doc,"Random ranking is computed analytically for each candidate-pool size. With roughly 330 MVP or DPOY candidates, random Top-1 accuracy is about 0.3%, not 20% as it was in the old five-candidate experiment. The expected random reciprocal rank for N candidates is the Nth harmonic number divided by N.")
+eq(doc,'E[random RR] = H_N / N')
+body(doc,"For the final nine award-season groups we bootstrap seasons to show uncertainty in aggregate ranking metrics. We also use paired bootstrap differences because logistic regression, the neural network, and the heuristic are evaluated on the exact same award-seasons.")
+
+h(doc,'5. Results',1)
+h(doc,'5.1 Rolling validation',2)
+rv=rolling[rolling.model.isin(['Logistic regression','Neural network'])].groupby(['val_year','model']).mrr.mean().reset_index()
+body(doc,"The rolling folds show that both learned approaches can rank winners from large candidate pools before the final test is opened. MVP is especially stable in validation: the selected neural configuration ranks the winner first in every 2013-2017 validation season, while logistic regression averages MRR = 0.850. DPOY is less stable, and ROTY is strong for both models.")
+fig(doc,'v3_rolling_validation.png','Figure 5. Mean rolling-validation MRR across the three awards for the selected learned models.',6.1)
+
+doc.add_page_break()
+h(doc,'5.2 Final held-out performance',2)
 rows=[]
-for _,r in metrics.sort_values(['award','model']).iterrows():
-    rows.append([r['award'],'Logistic' if r['model'].startswith('Logistic') else 'Neural network',f"{r.top1:.3f}",f"{r.top3:.3f}",f"{r.mrr:.3f}",f"{r.roc_auc:.3f}",f"{r.pr_auc:.3f}",f"{r.spearman:.3f}"])
-add_table(doc,['Award','Model','Top-1','Top-3','MRR','ROC-AUC','PR-AUC','Vote-share rho'],rows,font_size=7.8)
-body(doc,"The strongest result is the consistency of ROTY prediction. Both models rank the correct winner first in both test seasons, producing Top-1 = 1.0 and MRR = 1.0. The neural network also reaches ROC-AUC = 1.0 and PR-AUC = 1.0 on the ten held-out ROTY candidate rows. MVP is more difficult: neither model ranks Giannis Antetokounmpo first in 2018-19 or 2019-20, although logistic regression places him second in both seasons and therefore attains MRR = 0.500. DPOY is the hardest task. The logistic model ranks the winners fourth and third in the two test seasons (MRR = 0.292), while the neural network ranks them fifth and second (MRR = 0.350).")
-body(doc,"Averaged across the three awards, both model families identify 2 of the 6 held-out winners as the top candidate. Logistic regression has slightly higher aggregate MRR (0.597 versus 0.575) and Top-3 accuracy (0.833 versus 0.667). The neural network has slightly higher average PR-AUC (0.509 versus 0.487). The overall message is therefore not that deep learning dominates the baseline. With only six training seasons per award, a regularized linear model remains extremely competitive.")
-add_fig(doc,'test_mrr_comparison.png','Figure 7. Mean reciprocal rank on the two held-out seasons for each award.',5.7)
-add_fig(doc,'test_top1_comparison.png','Figure 8. Top-1 winner accuracy on held-out seasons. Both methods correctly identify both ROTY winners and miss the MVP and DPOY winners.',5.7)
+for a in ['MVP','DPOY','ROTY']:
+    g=metrics[metrics.award==a]
+    for model in ['Random expectation']:
+        r=g[g.model==model].iloc[0]; rows.append([a,'Random',f'{r.top1:.3f}',f'{r.top3:.3f}',f'{r.top5:.3f}',f'{r.mrr:.3f}',f'{r.percentile_rank:.3f}'])
+    hr=g[g.model.str.startswith('Heuristic ')].iloc[0]; rows.append([a,hr.model.replace('Heuristic ',''),f'{hr.top1:.3f}',f'{hr.top3:.3f}',f'{hr.top5:.3f}',f'{hr.mrr:.3f}',f'{hr.percentile_rank:.3f}'])
+    for model in ['Logistic regression','Neural network']:
+        r=g[g.model==model].iloc[0]; rows.append([a,model,f'{r.top1:.3f}',f'{r.top3:.3f}',f'{r.top5:.3f}',f'{r.mrr:.3f}',f'{r.percentile_rank:.3f}'])
+add_table(doc,['Award','Method','Top-1','Top-3','Top-5','MRR','Percentile rank'],rows,font=7.4)
+body(doc,"The full-league test is much harder than the original top-five problem, but the learned models still move the winner close to the top. Across nine held-out award-seasons, logistic regression ranks six winners first. The neural ensemble ranks five first, eight in the top three, and all nine in the top five. Its average winner percentile is 0.997, meaning the winner is placed above roughly 99.7% of eligible players on average.")
+fig(doc,'v3_award_mrr.png','Figure 6. Held-out MRR by award. The learned models are compared with a validation-selected simple statistic and random expectation.',6.2)
 
-heading(doc,'5.2 MVP: individual production is not the whole voting rule',2)
-body(doc,"The test-season MVP errors are revealing. In 2018-19, both models rank James Harden first even though Giannis Antetokounmpo won the award. Harden's individual statistical profile is extreme: 36.1 points per game and 15.2 Win Shares compared with Giannis at 27.7 points and 14.4 Win Shares. The available player-only feature set therefore gives the models a strong statistical reason to prefer Harden. In 2019-20 the same pattern appears again. Both models put Harden first; the logistic model ranks Giannis second, while the neural network ranks him fourth.")
-mvp_top=[]
-for model in ['Logistic Regression','Feedforward Neural Network']:
-    g=rankings[(rankings.award=='MVP')&(rankings.model==model)&(rankings.predicted_rank<=3)].copy()
-    for _,r in g.iterrows(): mvp_top.append([r.season,'Logistic' if model.startswith('Logistic') else 'Neural network',int(r.predicted_rank),r.player,int(r.actual_rank),f"{r.probability:.3f}"])
-add_table(doc,['Season','Model','Pred. rank','Player','Actual vote rank','Score/prob.'],mvp_top,font_size=7.8)
-body(doc,"This failure should not be read simply as a bad model. It identifies missing information in the representation. MVP voting often rewards team dominance and contextual ideas of value in addition to individual box-score production. Because team win percentage was not included in the final model, the feature vector cannot directly represent Milwaukee's regular-season success relative to Houston. The result is a concrete example of the course principle that a model can only learn from information that is represented in its inputs.")
+h(doc,'5.3 Aggregate comparison and uncertainty',2)
+a=agg.set_index('model')
+rows=[]
+for model in ['Random expectation','Selected heuristic','Logistic regression','Neural network']:
+    r=a.loc[model]; rows.append([model,f'{r.top1:.3f}',f'{r.top3:.3f}',f'{r.top5:.3f}',f'{r.mrr:.3f}',f'[{r.mrr_lo:.3f}, {r.mrr_hi:.3f}]',f'{r.percentile_rank:.3f}'])
+add_table(doc,['Method','Top-1','Top-3','Top-5','MRR','Bootstrap 95% MRR','Percentile'],rows,font=7.8)
+body(doc,f"Logistic regression has the highest aggregate MRR at {a.loc['Logistic regression','mrr']:.3f}, compared with {a.loc['Neural network','mrr']:.3f} for the neural network and {a.loc['Selected heuristic','mrr']:.3f} for the selected simple baselines. The neural network has the strongest Top-5 result: 1.000, meaning every held-out winner is placed in the top five from the full eligible pool.")
+body(doc,f"The paired logistic-minus-neural MRR difference is only {log_nn[0]:.3f}, with a season-bootstrap 95% interval from {log_nn[1]:.3f} to {log_nn[2]:.3f}. Because this interval crosses zero by a wide margin, we do not claim that logistic regression is generally better. The same is true when either learned model is compared with the selected heuristic; the current nine held-out award-seasons are not enough for a narrow statistical interval.")
+fig(doc,'v3_mrr_uncertainty.png','Figure 7. Aggregate MRR and season-bootstrap uncertainty across the nine held-out award-season groups.',5.8)
 
-heading(doc,'5.3 DPOY: traditional defensive statistics are especially incomplete',2)
-body(doc,"DPOY shows the weakest separability. The 2018-19 winner Rudy Gobert is ranked fourth by logistic regression and fifth by the neural network. In 2019-20, winner Giannis Antetokounmpo is ranked third by logistic regression and second by the neural network. The candidate probabilities are also relatively compressed for DPOY, indicating uncertainty rather than a decisive but wrong model.")
-dpoy_top=[]
-for model in ['Logistic Regression','Feedforward Neural Network']:
-    g=rankings[(rankings.award=='DPOY')&(rankings.model==model)&(rankings.predicted_rank<=3)].copy()
-    for _,r in g.iterrows(): dpoy_top.append([r.season,'Logistic' if model.startswith('Logistic') else 'Neural network',int(r.predicted_rank),r.player,int(r.actual_rank),f"{r.probability:.3f}"])
-add_table(doc,['Season','Model','Pred. rank','Player','Actual vote rank','Score/prob.'],dpoy_top,font_size=7.8)
-body(doc,"Steals and blocks are only partial measurements of defense. They do not directly measure shot deterrence, off-ball positioning, switching, matchup difficulty, communication, or team defensive scheme. Win Shares per 48 minutes is an overall efficiency measure rather than a dedicated defensive impact metric. This explains why a more flexible neural network does not rescue DPOY prediction: nonlinear capacity cannot reconstruct defensive information that was never measured.")
+h(doc,'6. Award-Specific Analysis',1)
+h(doc,'6.1 MVP',2)
+body(doc,"MVP is the clearest example of why the full-league experiment is useful. In 2017-18, all three selected approaches correctly rank James Harden first out of 335 eligible players. In 2018-19, Giannis Antetokounmpo is ranked second by BPM, logistic regression, and the neural network; James Harden is first for all three. In 2019-20, BPM correctly ranks Giannis first, the neural ensemble ranks him second, and logistic regression ranks him sixth.")
+body(doc,"The 2018-19 error is understandable from the inputs. Harden averaged 36.1 points and had 15.2 Win Shares, while Giannis had 27.7 points and 14.4 Win Shares. Unlike the first version of the project, team win percentage is now included, so Milwaukee's stronger record is represented. Even with that feature, Harden's individual production remains strong enough to lead the learned models. This shows that adding the missing team variable helps the representation but does not turn a subjective vote into a deterministic formula.")
 
-heading(doc,'5.4 ROTY: a cleaner statistical signal',2)
-body(doc,"ROTY behaves very differently. Luka Doncic is ranked first by both methods in 2018-19, and Ja Morant is ranked first by both in 2019-20. The neural network gives Doncic a season-normalized probability of 0.900 and Morant 0.958. The ordering is also reasonable below first place: Trae Young is second in the 2018-19 neural ranking, while Zion Williamson is second in the 2019-20 neural ranking despite playing only 24 games. The model therefore captures both production and availability through the feature vector.")
-roty_top=[]
-for model in ['Logistic Regression','Feedforward Neural Network']:
-    g=rankings[(rankings.award=='ROTY')&(rankings.model==model)&(rankings.predicted_rank<=3)].copy()
-    for _,r in g.iterrows(): roty_top.append([r.season,'Logistic' if model.startswith('Logistic') else 'Neural network',int(r.predicted_rank),r.player,int(r.actual_rank),f"{r.probability:.3f}"])
-add_table(doc,['Season','Model','Pred. rank','Player','Actual vote rank','Score/prob.'],roty_top,font_size=7.8)
-add_fig(doc,'predictions_ROTY_201819.png','Figure 9. Neural-network ROTY probabilities for 2018-19. Luka Doncic is correctly separated from the other finalists.',5.5)
-add_fig(doc,'predictions_ROTY_201920.png','Figure 10. Neural-network ROTY probabilities for 2019-20. Ja Morant is correctly ranked first.',5.5)
-body(doc,"The likely reason ROTY is easier is that its voting population is restricted to rookies, and first-year value is often visible in playing time and conventional production. The top candidates are therefore separated by a more direct statistical signal than DPOY. In addition, many ROTY voters are comparing players who have not yet accumulated long reputational histories, reducing one potential source of unmodeled context.")
+h(doc,'6.2 DPOY',2)
+body(doc,"DPOY is the least stable task. Logistic regression ranks Rudy Gobert first in 2017-18 and 2018-19, but ranks 2019-20 winner Giannis 53rd. The neural ensemble ranks the winners third, first, and fifth in those same seasons. Even the simple DBPM heuristic ranks the winners eighth, ninth, and first.")
+body(doc,"The new feature set is better than the first report because it includes Defensive Win Shares and DBPM, but DPOY still depends on information that is difficult to summarize in season-level statistics. Shot deterrence, matchup difficulty, switching, help defense, and team scheme are not fully captured. The seed-stability experiment also shows that the DPOY network is more sensitive to initialization than MVP or ROTY. We interpret that as a warning that the available defensive signal is weaker and more variable.")
 
-heading(doc,'5.5 Training behavior and model capacity',2)
-body(doc,"The validation sweep consistently favors small networks. This is one of the most important deep-learning results in the project. More parameters do not automatically create a better model; with limited independent seasons, extra capacity increases the space of functions the optimizer can fit without increasing the information available for generalization. The selected MVP network, for example, reaches its best validation epoch early and then begins to separate training and validation behavior.")
-add_fig(doc,'training_curve_MVP.png','Figure 11. Training and validation cross-entropy for the selected MVP neural network. Early stopping prevents continued optimization from being mistaken for better generalization.',5.8)
+h(doc,'6.3 ROTY',2)
+body(doc,"ROTY is the most consistent learned-model result. Logistic regression and the neural network rank Ben Simmons first in 2017-18, Luka Doncic first in 2018-19, and Ja Morant first in 2019-20. This is a stronger result than the original report because the models are now choosing among 53-62 rookies rather than five eventual finalists.")
+body(doc,"The validation-selected simple baseline for ROTY is minutes per game. It ranks the winner first only once in the three final seasons, while both learned models are correct in all three. This suggests that combining production, efficiency, role, and advanced statistics adds useful information beyond playing time alone.")
 
-heading(doc,'6. Feature Interpretation',1)
-body(doc,"Because the input features are standardized, logistic-regression coefficients provide a useful directional comparison within each award. A positive coefficient means that, holding the other standardized features fixed, an increase in that variable raises the model's estimated winner log-odds. These coefficients should not be interpreted causally, especially when features such as points, Win Shares, and minutes are correlated.")
-for award in ['MVP','DPOY','ROTY']:
-    top=coef[coef.award==award].sort_values('coefficient',ascending=False).head(4)
-    names=', '.join([f"{r.feature} ({r.coefficient:.3f})" for _,r in top.iterrows()])
-    body(doc,f"For {award}, the largest positive standardized coefficients are {names}." + (" This matches the intuitive idea that MVP voting rewards high-value, high-volume offensive seasons." if award=='MVP' else " The DPOY coefficients are all small because the selected baseline uses strong regularization, again reflecting weak separability in the available feature space." if award=='DPOY' else " The ROTY pattern emphasizes immediate production and role size, which is consistent with how first-year players are compared."))
-    add_fig(doc,f'feature_importance_{award}.png',f'Figure {12 + ["MVP","DPOY","ROTY"].index(award)}. Standardized logistic-regression coefficients for {award}.',5.4)
-body(doc,"The MVP model assigns its largest positive coefficients to WS/48, Win Shares, points, and assists. That pattern is plausible: an MVP candidate is expected to combine high-value possessions with substantial offensive responsibility. The ROTY model emphasizes points, minutes, assists, and Win Shares, capturing both production and opportunity. DPOY is the most important cautionary example. Traditional defensive counting statistics do not emerge as a stable sufficient rule, and the baseline's small coefficient magnitudes are partly a consequence of the strongly regularized C = 0.01 solution.")
+h(doc,'6.4 Held-out rank details',2)
+body(doc,"The table below shows the winner rank for every final award-season. This is useful because aggregate MRR can hide very different types of errors. A rank of 2 means the model nearly chose the winner; a rank of 53 is a much larger miss even though both count as Top-1 errors.")
+pred=pd.read_csv(R/'v3_test_predictions.csv')
+hr=rankings[rankings.model.str.startswith('Heuristic ')].copy()
+rank_rows=[]
+for award_name in ['MVP','DPOY','ROTY']:
+    for sy in [2018,2019,2020]:
+        winner=pred[(pred.award==award_name)&(pred.season_end==sy)&(pred.winner==1)].player.iloc[0]
+        lg=int(rankings[(rankings.award==award_name)&(rankings.season_end==sy)&(rankings.model=='Logistic regression')].winner_rank.iloc[0])
+        nn=int(rankings[(rankings.award==award_name)&(rankings.season_end==sy)&(rankings.model=='Neural network')].winner_rank.iloc[0])
+        hh=hr[(hr.award==award_name)&(hr.season_end==sy)].iloc[0]
+        pool=int(hh.candidate_count)
+        rank_rows.append([award_name,f'{sy-1}-{str(sy)[-2:]}',winner,lg,nn,int(hh.winner_rank),pool])
+add_table(doc,['Award','Season','Winner','Logistic rank','NN rank','Heuristic rank','Pool'],rank_rows,font=7.5)
 
-heading(doc,'7. Failure Analysis',1)
-heading(doc,'7.1 Why MVP missed Giannis Antetokounmpo',2)
-body(doc,"The repeated MVP preference for James Harden is a useful model-debugging case. In 2018-19 Harden led the candidate set in points per game and Win Shares, creating a feature profile that strongly resembles historically dominant MVP seasons. Giannis won the actual vote by a substantial margin, however, and his candidacy included dominant two-way impact and the league's best team record. The final model has no direct team-win feature and only weakly represents defense. The error is therefore a predictable consequence of the feature definition, not evidence that the optimizer failed.")
-body(doc,"The same issue persists in 2019-20. A human voter can use context such as standings, team dominance, role, defensive reputation, and narrative. A stat-only model sees a narrower representation. This distinction is exactly why a research report should analyze model disagreement rather than only report a score.")
+h(doc,'6.5 Two useful failure cases',2)
+body(doc,"The 2018-19 MVP race is a near-miss rather than a complete model failure. Giannis is second for both learned models, while James Harden is first. The model sees Harden's extreme scoring and strong advanced metrics, while Giannis has the stronger team win percentage and defensive profile. The disagreement is therefore between two realistic candidates rather than an arbitrary player from the league.")
+g=pred[(pred.award=='MVP')&(pred.season_end==2019)].copy()
+rows=[]
+for model,col in [('Logistic','logistic_score'),('Neural network','nn_probability')]:
+    for _,r in g.sort_values(col,ascending=False).head(3).iterrows():
+        rows.append([model,r.player,r.team,f'{r.PTS:.1f}',f'{r.WS:.1f}',f'{r.BPM:.1f}',f'{r.team_win_pct:.3f}',int(r.winner)])
+add_table(doc,['Model','Player','Team','PTS','WS','BPM','Team win %','Winner'],rows,font=7.5)
+body(doc,"The 2019-20 DPOY race is a different kind of error. Logistic regression ranks Giannis 53rd even though the neural network still keeps him fifth. Rudy Gobert is ranked first by both learned models. This case is one reason we do not rely on a single model family for the conclusion. It also shows that even with DWS and DBPM, season-level statistics do not fully reproduce DPOY voting.")
+g=pred[(pred.award=='DPOY')&(pred.season_end==2020)].copy()
+rows=[]
+for model,col in [('Logistic','logistic_score'),('Neural network','nn_probability')]:
+    for _,r in g.sort_values(col,ascending=False).head(5).iterrows():
+        rows.append([model,r.player,r.team,f'{r.DWS:.1f}',f'{r.DBPM:.1f}',f'{r.team_win_pct:.3f}',int(r.winner)])
+add_table(doc,['Model','Player','Team','DWS','DBPM','Team win %','Winner'],rows,font=7.4)
 
-heading(doc,'7.2 Why DPOY is a measurement problem',2)
-body(doc,"DPOY failure is even more structural. Blocks and steals are observable events, but many elite defensive possessions end with no box-score event at all. A rim protector can prevent an attempt; a switch defender can force a reset; a help defender can rotate correctly without recording a statistic. Team defensive rating, opponent shooting at the rim, matchup data, on/off defensive impact, and tracking statistics would provide information much closer to the award's actual meaning. Without those features, the model is asked to predict a complex defensive judgment from a narrow proxy.")
+h(doc,'6.6 Neural seed-stability check',2)
+seed_summary=seedstab.groupby('award').mrr.agg(['mean','std','min','max']).reset_index()
+rows=[[r.award,f'{r["mean"]:.3f}',f'{r["std"]:.3f}',f'{r["min"]:.3f}',f'{r["max"]:.3f}'] for _,r in seed_summary.iterrows()]
+add_table(doc,['Award','Mean rolling MRR','Std. dev.','Minimum','Maximum'],rows,font=8.0)
+body(doc,"This check supports two different conclusions. MVP is not sensitive to initialization in the selected setup, and ROTY is fairly stable. DPOY is much less stable, which matches the larger model disagreement seen in the final test. The five-seed final ensemble is used partly to reduce this initialization noise.")
 
-heading(doc,'7.3 Candidate-set bias and probability interpretation',2)
-body(doc,"The probabilities in this report are conditional on the five retained vote-getters. They should not be read as the unconditional probability that a randomly chosen NBA player wins an award. The neural softmax explicitly sums to one only within that five-player group. Logistic probabilities are also used as ranking scores rather than calibrated league-wide winner probabilities. This distinction matters if the model is ever extended to live prediction before finalists or serious candidates are known.")
+doc.add_page_break()
+h(doc,'7. Feature Interpretation',1)
+body(doc,"Because the logistic inputs are standardized, coefficient direction is easy to compare within each award. We still avoid causal interpretation because many basketball variables are strongly correlated. A coefficient can change when another correlated variable enters the model, especially with a rare positive label.")
+for i,a_name in enumerate(['MVP','DPOY','ROTY'],start=8):
+    g=coef[coef.award==a_name]
+    pos=g.nlargest(5,'coefficient'); vals=', '.join(f"{r.feature} ({r.coefficient:.2f})" for _,r in pos.iterrows())
+    if a_name=='MVP':
+        body(doc,f"For MVP, the largest positive coefficients are {vals}. Team win percentage is the largest positive coefficient, which is a useful change from the earlier player-only version. The model now has a direct way to represent team success.")
+    elif a_name=='DPOY':
+        body(doc,f"For DPOY, the largest positive coefficients are {vals}. Defensive Win Shares, minutes, team win percentage, and steals all appear near the positive end. Some shooting variables also receive large coefficients, which is a reminder that correlated features and a rare winner label can make individual coefficient values unstable.")
+    else:
+        body(doc,f"For ROTY, the largest positive coefficients are {vals}. Points, starts, offensive Win Shares, assists, and VORP match the idea that rookie voting rewards immediate production and a meaningful role.")
+    fig(doc,f'v3_feature_coefficients_{a_name}.png',f'Figure {i}. Standardized logistic-regression coefficients for {a_name}.',5.5)
 
-heading(doc,'8. Discussion',1)
-body(doc,"The main empirical lesson is that model complexity must match data complexity and data volume. The feedforward network is capable of representing nonlinear interactions, but the experiment contains only six independent training seasons for each award. Candidate rows within the same season share a voting context and are not equivalent to 30 fully independent observations. Under these conditions, the logistic baseline is not a weak strawman; it is often the statistically sensible model.")
-body(doc,"The neural-network experiment still adds value. First, it applies the forward-propagation, softmax, cross-entropy, backpropagation, gradient optimization, dropout, and weight-decay concepts from the course in a reproducible setting [1]. Second, the capacity sweep provides evidence that larger networks are not justified. Third, the network's success on ROTY shows that nonlinear scoring can work when the target is well represented by the available features. Finally, the failures demonstrate an important engineering principle: adding layers cannot compensate for missing sensors. In this project, the missing 'sensors' are team context and richer defensive measurements.")
-body(doc,"The public NBA analysis repository [3] provides an instructive comparison in scope. It includes separate team-performance tables and a longer historical range. Extending the present project in that direction would likely improve the MVP representation and increase the number of independent seasons. A future version should join team win percentage, seed or conference rank, team net rating, and defensive rating before trying more sophisticated architectures. That sequence preserves scientific discipline: improve the data representation before increasing model complexity.")
-body(doc,"The metrics also reinforce why ranking is the right evaluation lens. A model that places the winner second has made a much smaller error than one that places the winner fifth, even though both are 'wrong' under Top-1 accuracy. MRR captures that distinction. Vote-share correlation adds another perspective by asking whether the entire predicted ordering resembles the electorate's ordering. On average, logistic regression achieves a higher vote-share Spearman correlation than the neural network, largely because its MVP and ROTY orderings are more stable.")
+h(doc,'8. Discussion',1)
+body(doc,"Moving from five known finalists to the full eligible pool changes the meaning of the project. Random ranking now has aggregate MRR near 0.040. The learned models are around 0.73-0.74 and place almost every winner near the very top of hundreds of eligible players. That is a much more realistic result than the earlier finalist-only experiment.")
+body(doc,"The new data also change how we compare model complexity. Logistic regression has slightly higher aggregate MRR, while the neural network has better Top-3 and Top-5 coverage. There is no statistically clear winner between the two with only nine final award-season groups. That is consistent with the course idea that a more flexible model is not automatically better when the amount of independent historical data is limited.")
+body(doc,"The simple baselines are still important. BPM is extremely strong for MVP validation and does well on the final test. DBPM is useful for DPOY but inconsistent. Minutes per game is a useful ROTY baseline but is clearly weaker than the learned models in the final three seasons. These comparisons make the machine-learning result easier to judge because we are not comparing only one complex model against another complex model.")
+body(doc,"The main engineering lesson is that data representation and evaluation design matter at least as much as model size. We improved the project most by expanding from 10 to 20 seasons, removing the top-five selection bias, adding team and defensive features, and using chronological validation. None of those changes required a more exotic architecture.")
 
-heading(doc,'9. Limitations and Future Work',1)
-body(doc,"The project has four major limitations. First, the dataset is small in terms of independent seasons. Ten seasons per award are enough to demonstrate the complete machine-learning workflow, but not enough for high-confidence claims about future NBA voting. Extending the history backward and forward would provide a stronger test of stability across eras.")
-body(doc,"Second, the candidate set is retrospectively defined by the top five actual vote-getters. This is useful for studying winner ranking but creates candidate-selection bias. A production system would need a first-stage model that identifies plausible candidates from the full league, followed by a second-stage ranking model. That two-stage design would reintroduce severe class imbalance and would require careful use of precision-recall metrics [6,7].")
-body(doc,"Third, the final feature set omits verified team-performance variables even though they were part of the original abstract. The MVP errors make this omission visible. The next data revision should add team win percentage and team-level efficiency measures through a clean team-season join. The public Basketball-Reference-derived data structure described by gmalim contains a separate team-performance family that can support that extension [3].")
-body(doc,"Fourth, the defensive feature set is inadequate for DPOY. Modern defensive impact should incorporate team defensive rating, defensive on/off measures, opponent field-goal effects, rim protection, matchup information, and possibly player-tracking variables. Some of these measures are noisy themselves, so the model should not simply add every available statistic. Feature definitions should be justified by the basketball mechanism they are intended to represent.")
-body(doc,"Additional future work could include uncertainty estimates across random seeds, rolling-origin evaluation over more seasons, calibrated probabilities, ordinal regression on vote share, and a Finals-prediction extension. The Finals stretch goal was intentionally not attempted here because the main award experiments already expose important data limitations; finishing the core problem thoroughly is more valuable than attaching a separate underdeveloped task.")
+h(doc,'9. Limitations and Future Work',1)
+for text in [
+"The historical source ends in 2020. Twenty seasons are much better than ten, but the model still has only 20 independent seasons per award.",
+"The games-played eligibility threshold is a practical project rule rather than the exact official eligibility process used by voters. A future version could use an official award-eligibility rule if one can be defined consistently across eras.",
+"Team win percentage is missing for about 5% of rows because of historical franchise-code mismatches in the public source. We handle this without leakage using training-fold median imputation, but a cleaner team-season join would be preferable.",
+"The final untouched test contains three seasons per award. Rolling validation gives additional historical evidence, but confidence intervals across nine final award-season cases are still wide.",
+"DPOY remains difficult to represent. Tracking data, opponent field-goal effects, matchup data, and team defensive context could improve the defensive feature set, but those measures are not consistently available for the full 2001-2020 period.",
+"Award voting is partly subjective. Narrative, reputation, team expectations, and voter preferences may remain unobserved even with a much richer statistical dataset."
+]: bullet(doc,text)
+body(doc,"If we continued the project, the first improvement would be a clean team-season table that removes the remaining win-percentage gaps and adds team offensive/defensive rating. The second would be a modern-era DPOY experiment with richer defensive tracking. We would make those data improvements before trying a more complicated network.")
 
-heading(doc,'10. Conclusions',1)
-body(doc,"This project built and evaluated a complete machine-learning pipeline for NBA award prediction using real historical data. A leakage-safe candidate dataset was constructed, preprocessing was fit chronologically, logistic regression and feedforward neural networks were trained, capacity and regularization were tested, and the final models were evaluated on unseen seasons. The code, processed data, metrics, figures, and report are organized as a reproducible repository.")
-body(doc,"The results support three conclusions. First, ROTY can be predicted very well from the available player statistics: both models correctly rank Luka Doncic and Ja Morant first in the held-out seasons, and the neural network achieves perfect ROTY MRR. Second, deep learning is not automatically superior on small tabular data. Logistic regression slightly outperforms the neural network in aggregate MRR and Top-3 ranking, while the validation study consistently prefers the smallest network capacity. Third, model failure is informative. MVP errors point toward missing team context, and DPOY errors show that conventional box-score statistics do not fully measure defense.")
-body(doc,"The most important takeaway is therefore not a single accuracy number. The project demonstrates how the concepts from classification, neural networks, backpropagation, regularization, and generalization interact in a real prediction problem. It also shows why responsible model interpretation requires asking what information the features contain, what information they omit, and whether increased model capacity is supported by the data.")
+h(doc,'10. Reproducibility',1)
+body(doc,"The repository separates data acquisition, model training, figure generation, and report generation so every reported result can be traced to code and saved output files. The model-ready CSV contains the full 2001-2020 award pools used in this report.")
+rows=[
+['src/acquire_data.py','Builds the 2001-2020 pre-vote award pools and labels winners.'],
+['src/train_models.py','Runs heuristic selection, rolling logistic/NN model selection, fair final refits, and held-out evaluation.'],
+['src/check_seed_stability.py','Repeats the selected neural setup across additional seeds on rolling folds.'],
+['src/make_figures.py','Creates the workflow, split, performance, uncertainty, and audit figures.'],
+['src/generate_report.py','Builds this editable report from the saved results.']]
+add_table(doc,['File','Purpose'],rows,font=8.1)
+body(doc,"The key leakage checks are built into the pipeline. Outcome variables are removed before training. Imputation and scaling are refit inside each chronological fold. Heuristic choice, logistic C, neural architecture, regularization, and epoch count are selected without using 2018-2020. The final test is evaluated only after these choices are fixed.")
 
-heading(doc,'References',1)
+h(doc,'11. Conclusions',1)
+body(doc,"This project built a full-league historical ranking pipeline for NBA MVP, DPOY, and ROTY. The final dataset covers 20 seasons and removes the biggest weakness of the first version: the model no longer receives the eventual top five vote-getters as its candidate set. Instead, it ranks the winner among hundreds of eligible players for MVP and DPOY and dozens of first-year players for ROTY.")
+body(doc,"On the nine untouched 2018-2020 award-season tests, logistic regression ranks six winners first and reaches aggregate MRR = 0.743. The neural ensemble ranks five winners first, eight in the top three, and all nine in the top five, with MRR = 0.726. Both are far above random ranking, while a validation-selected simple heuristic reaches MRR = 0.637. The paired uncertainty analysis does not show a clear overall winner between logistic regression and the neural network.")
+body(doc,"The most useful result is not that one model wins by a few hundredths of MRR. The project shows how classification, neural networks, backpropagation, regularization, and generalization behave in a real prediction problem. It also shows that improving the candidate definition, historical sample, team context, and validation design had a larger effect on the quality of the study than simply adding more layers.")
+
+h(doc,'References',1)
 refs=[
-'[1] C. M. Bishop and H. Bishop, Deep Learning: Foundations and Concepts. Springer Cham, 2024. doi:10.1007/978-3-031-45468-4.',
-'[2] Basketball-Reference, NBA award voting tables, season-ending years 2011-2020, https://www.basketball-reference.com/awards/. Accessed December 2026.',
-'[3] gmalim, “NBA_analysis: Predicting the NBA All-Stars and NBA Player Awards with Machine Learning,” GitHub repository. Basketball-Reference-derived data documentation for player, team, rookie, and award-voting tables, 2000-2020.',
-'[4] F. Pedregosa et al., “Scikit-learn: Machine Learning in Python,” Journal of Machine Learning Research, vol. 12, pp. 2825-2830, 2011.',
-'[5] A. Paszke et al., “PyTorch: An Imperative Style, High-Performance Deep Learning Library,” Advances in Neural Information Processing Systems 32, 2019.',
-'[6] H. He and E. A. Garcia, “Learning from Imbalanced Data,” IEEE Transactions on Knowledge and Data Engineering, vol. 21, no. 9, pp. 1263-1284, 2009.',
-'[7] T. Saito and M. Rehmsmeier, “The Precision-Recall Plot Is More Informative than the ROC Plot When Evaluating Binary Classifiers on Imbalanced Datasets,” PLOS ONE, vol. 10, no. 3, e0118432, 2015.'
+'[1] C. M. Bishop and H. Bishop, Deep Learning: Foundations and Concepts. Springer, 2024. https://www.bishopbook.com/',
+'[2] Basketball-Reference, NBA Most Valuable Player award history and player statistics. https://www.basketball-reference.com/awards/mvp.html',
+'[3] N. Vellanki, NBA_Stats_and_MVP_Predictor, public GitHub repository documenting the Kaggle historical NBA player-statistics and MVP-share dataset. https://github.com/nvellanki11/NBA_Stats_and_MVP_Predictor',
+'[4] NBA.com, NBA Defensive Player of the Year Award Winners. https://www.nba.com/news/history-defensive-player-of-the-year-winners',
+'[5] NBA.com, NBA Rookie of the Year Award Winners. https://www.nba.com/news/history-rookie-of-the-year-winners',
+'[6] F. Pedregosa et al., "Scikit-learn: Machine Learning in Python," Journal of Machine Learning Research, vol. 12, pp. 2825-2830, 2011.',
+'[7] A. Paszke et al., "PyTorch: An Imperative Style, High-Performance Deep Learning Library," Advances in Neural Information Processing Systems 32, 2019.',
+'[8] H. He and E. A. Garcia, "Learning from Imbalanced Data," IEEE Transactions on Knowledge and Data Engineering, vol. 21, no. 9, pp. 1263-1284, 2009.',
+'[9] T. Saito and M. Rehmsmeier, "The Precision-Recall Plot Is More Informative than the ROC Plot When Evaluating Binary Classifiers on Imbalanced Datasets," PLOS ONE, vol. 10, no. 3, e0118432, 2015.'
 ]
-for x in refs:
-    p=doc.add_paragraph(); p.style='Body Text'; p.paragraph_format.left_indent=Inches(.25); p.paragraph_format.first_line_indent=Inches(-.25); p.add_run(x)
+for ref in refs: body(doc,ref)
 
-heading(doc,'Appendix A. Reproducibility Checklist',1)
-for x in [
-'Processed dataset contains 150 candidate-season rows: 50 per award, 10 winners per award.',
-'Voting outcome fields (rank, first-place votes, points won, points maximum, vote share) are excluded from all model inputs.',
-'Training/validation/test seasons are separated chronologically.',
-'Missing 3P% values are imputed from training medians only.',
-'Feature standardization is fit on training data only for neural-network selection and on training+validation data only after logistic hyperparameters are fixed.',
-'Neural capacity, dropout, and L2 weight decay are selected using validation seasons and three fixed random seeds.',
-'The held-out 2018-19 and 2019-20 seasons are evaluated only after model selection.',
-'All results in the report are generated by src/train_models.py and stored under results/.',
-'All report figures are generated programmatically under figures/.',
-'The repository includes the exact source URLs for every candidate row.'
-]: bullet(doc,x)
+h(doc,'Appendix A. Dataset and Test-Set Audit',1)
+summary=[]
+for a_name in ['MVP','DPOY','ROTY']:
+    g=data[data.award==a_name]; counts=g.groupby('season_end').size()
+    summary.append([a_name,f'{len(g):,}',g.season_end.nunique(),int(counts.min()),int(counts.max()),f'{g.team_win_pct.isna().mean()*100:.1f}%'])
+add_table(doc,['Award','Rows','Seasons','Min pool','Max pool','Missing team win %'],summary,font=8.2)
+body(doc,"The final held-out winner ranks are listed below. These are the ranks used to calculate Top-K and MRR; lower is better.")
+rows=[]
+for _,r in rankings[rankings.model.isin(['Logistic regression','Neural network'])].sort_values(['award','season_end','model']).iterrows():
+    rows.append([r.award,r.season,r.model,int(r.winner_rank),int(r.candidate_count),f'{r.percentile_rank:.3f}'])
+add_table(doc,['Award','Season','Model','Winner rank','Pool size','Percentile'],rows,font=7.8)
 
-heading(doc,'Appendix B. Repository Structure',1)
-body(doc,'GitHub repository: [INSERT FINAL GITHUB REPOSITORY URL BEFORE SUBMISSION]')
-repo='''nba_award_project/\n  data/\n    nba_award_candidates_2011_2020.csv\n    DATA_DICTIONARY.md\n  src/\n    build_dataset.py\n    train_models.py\n    make_diagrams.py\n    generate_report.py\n  results/\n    test_metrics.csv\n    test_rankings.csv\n    logistic_coefficients.csv\n    nn_validation_grid.csv\n    selected_nn_configs.json\n  figures/\n    [generated report figures]\n  report/\n    MAE551_NBA_Award_Predictions_Final_Report.docx\n    MAE551_NBA_Award_Predictions_Final_Report.pdf\n  README.md\n  SOURCES.md\n  requirements.txt'''
-p=doc.add_paragraph(); r=p.add_run(repo); r.font.name='Courier New'; r.font.size=Pt(8.5)
+h(doc,'Appendix B. Repository',1)
+body(doc,'GitHub repository: https://github.com/JaewonCho1/NBA-Award-Predictions')
+body(doc,'Primary model-ready dataset: data/nba_award_full_league_2001_2020.csv')
+body(doc,'Primary training script: src/train_models.py')
+body(doc,'All reported result tables are saved under results/ and all figures are generated under figures/.')
 
-# Metadata
-props=doc.core_properties; props.title='Machine Learning and NBA Award Predictions'; props.subject='MAE 551/451 Final Project'; props.author='Jaewon Choi; Kiedis Connell'; props.keywords='NBA, machine learning, neural network, logistic regression, awards'
 OUT.parent.mkdir(exist_ok=True)
 doc.save(OUT)
 print(OUT)
